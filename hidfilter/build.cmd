@@ -4,6 +4,13 @@ setlocal
 set ROOT=%~dp0
 if not exist "%ROOT%build" mkdir "%ROOT%build"
 
+rem Locate WDK tools (inf2cat, signtool) - newest 10.x SDK/WDK bin folder
+set WDK_BIN=
+for /f "delims=" %%d in ('dir /b /ad /o-n "C:\Program Files (x86)\Windows Kits\10\bin\10.*" 2^>nul') do if not defined WDK_BIN set WDK_BIN=C:\Program Files (x86)\Windows Kits\10\bin\%%d\x64
+if defined WDK_BIN set PATH=%WDK_BIN%;%PATH%
+echo Using WDK tools from: %WDK_BIN%
+where inf2cat >nul 2>&1 || echo WARNING: inf2cat still not found
+
 echo [1/4] Generating test certificate...
 powershell -NoProfile -Command "$c = Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Subject -eq 'CN=HapticBridge Test' } | Select-Object -First 1; if (-not $c) { $c = New-SelfSignedCertificate -Subject 'CN=HapticBridge Test' -Type CodeSigningCert -CertStoreLocation Cert:\CurrentUser\My -KeyUsage DigitalSignature -NotAfter (Get-Date).AddYears(3) }; Write-Host $c.Thumbprint"
 
