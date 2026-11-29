@@ -1,0 +1,53 @@
+; HidFilter.inf - upper filter for Twin USB gamepad (VID_0810&PID_0001)
+[Version]
+Signature="$WINDOWS NT$"
+Class=HIDClass
+ClassGuid={745A17A0-74D3-11D0-B6FE-00A0C90F57DA}
+Provider=%MFG%
+DriverVer=11/29/2026,1.0.0.0
+CatalogFile=HidFilter.cat
+
+[DestinationDirs]
+DefaultDestDir=12
+HidFilter.DriverFiles=12
+
+[SourceDisksNames]
+1=%DISK_NAME%,,,""
+
+[SourceDisksFiles]
+HidFilter.sys=1,,
+
+[Manufacturer]
+%MFG%=DeviceList,NTamd64
+
+[DeviceList.NTamd64]
+%DESC%=Install, HID\VID_0810&PID_0001
+%DESC%=Install, HID\VID_0810&PID_0001&Col01
+%DESC%=Install, HID\VID_0810&PID_0001&Col02
+
+[Install.NT]
+Include=hidclass.inf
+Needs=HIDClass_Inst
+CopyFiles=HidFilter.DriverFiles
+
+[Install.NT.HW]
+AddReg=AddFilter
+
+[Install.NT.Services]
+AddService=HidFilter,0x00000002,HidFilter.Service
+
+[AddFilter]
+HKR,,"UpperFilters",0x00010008,"HidFilter"
+
+[HidFilter.Service]
+DisplayName=%SERVICE_DESC%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\HidFilter.sys
+
+[Strings]
+MFG="HapticBridge"
+DESC="Twin USB Gamepad Haptic Filter"
+SERVICE_DESC="HapticBridge HID Filter"
+DISK_NAME="HapticBridge Driver Disk"

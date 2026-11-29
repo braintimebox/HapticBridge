@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+feeder.log
+*.log
+runtime/
+hidfilter/build/
+hidfilter/inf/*.cat
+*.sys
+*.pfx
+*.cer
+ViGEmBus_setup.exe
+HidHide_setup.exe
+*.zip
+backups/
+!hidfilter/inf/*.inf
+!hidfilter/**/*.c
+!hidfilter/**/*.h

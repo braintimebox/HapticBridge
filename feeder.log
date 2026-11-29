@@ -12672,3 +12672,29 @@
 20:13:13 pad 0 -> motors full (0/61%)
 21:03:04 pad 1 in mask=0x4 pov=4294967295
 21:03:04 pad 1 in mask=0x0 pov=4294967295
+21:05:57 toggles reloaded: stick_invert=True dpad_invert=False
+21:06:15 toggles reloaded: stick_invert=True dpad_invert=False
+21:06:25 settings reloaded (Y invert = True)
+21:06:26 pad 0 'Twin USB Gamepad': caps buttons=12 povs=1 axes=4 guid=6021786f8ec4f1118001444553540000 path=\\?\hid#vid_0810&pid_0001#6&582b385&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}
+21:06:26 pad 0 raw#1: ready ff
+21:06:26 pad 0 raw#2: in 0 32767 32767 32767 0 0 32767 4294967295
+21:06:26 pad 0 in mask=0x0 pov=4294967295
+21:06:26 pad 0 pov=4294967295
+21:06:26 pad 0 axes lx=32767 ly=32767 lz=32767 lrx=0 lry=0 lrz=32767
+21:06:26 pad 0 rumble game large=0 small=0
+21:06:26 pad 1 'Twin USB Gamepad': caps buttons=12 povs=1 axes=4 guid=40125823f0cbf1118001444553540000 path=\\?\hid#vid_0810&pid_0001#6&34f33dc1&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}
+21:06:26 pad 1 raw#1: ready ff
+21:06:26 feeder ready: 2 pad(s): 0='Twin USB Gamepad'/ff, 1='Twin USB Gamepad'/ff
+21:06:26 pad 1 raw#2: in 0 32767 32767 32767 0 0 32767 4294967295
+21:06:26 pad 1 in mask=0x0 pov=4294967295
+21:06:26 pad 1 pov=4294967295
+21:06:26 pad 1 axes lx=32767 ly=32767 lz=32767 lrx=0 lry=0 lrz=32767
+21:06:26 pad 1 raw#3: in 0 32511 32511 32767 0 0 32767 4294967295
+21:06:26 pad 1 rumble game large=0 small=0
+21:06:27 pad 0 rumble game large=0 small=0
+21:06:27 pad 1 rumble game large=0 small=0
+21:07:00 pad commands: ['rumble 255 2500']
+21:07:00 forced rumble 255% for 2500 ms on 2 pad(s)
+21:07:00 pad 1 raw#4: ok hold 100 100
+21:07:00 pad 0 raw#3: ok hold 100 100
+21:07:02 pad commands done
