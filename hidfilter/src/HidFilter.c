@@ -5,8 +5,11 @@
  * so games enumerate only the virtual XInput pads.
  */
 
-#include <ntifs.h>   /* PsGetProcessImageFileName */
+#include <ntddk.h>
 #include <wdf.h>
+
+/* Declared here because the WDK header does not expose it for all target versions. */
+NTKERNELAPI PCHAR NTAPI PsGetProcessImageFileName(_In_ PEPROCESS Process);
 
 #define HIDFILTER_POOL_TAG 'dFHb'
 #define TARGET_HWID_PREFIX L"HID\\VID_0810&PID_0001"
