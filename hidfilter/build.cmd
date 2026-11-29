@@ -32,13 +32,10 @@ if defined INF2CAT (
 )
 
 echo [4/4] Signing...
-set THUMB=
-for /f "delims=" %%i in ('powershell -NoProfile -Command "(Get-ChildItem Cert:\CurrentUser\My ^| Where-Object { $_.Subject -eq ''CN=HapticBridge Test'' } ^| Select-Object -First 1).Thumbprint"') do set THUMB=%%i
-if "%THUMB%"=="" goto :fail
-if not defined SIGNTOOL goto :fail
-"%SIGNTOOL%" sign /fd SHA256 /sha1 %THUMB% /tr http://timestamp.digicert.com /td SHA256 "%ROOT%build\HidFilter.sys"
+if not defined SIGNTOOL (echo ERROR: signtool not found & goto :fail)
+"%SIGNTOOL%" sign /fd SHA256 /n "HapticBridge Test" /tr http://timestamp.digicert.com /td SHA256 "%ROOT%build\HidFilter.sys"
 if errorlevel 1 goto :fail
-if exist "%ROOT%inf\HidFilter.cat" "%SIGNTOOL%" sign /fd SHA256 /sha1 %THUMB% /tr http://timestamp.digicert.com /td SHA256 "%ROOT%inf\HidFilter.cat"
+if exist "%ROOT%inf\HidFilter.cat" "%SIGNTOOL%" sign /fd SHA256 /n "HapticBridge Test" /tr http://timestamp.digicert.com /td SHA256 "%ROOT%inf\HidFilter.cat"
 
 echo.
 echo DONE. Output: %ROOT%build\HidFilter.sys
