@@ -1,9 +1,4 @@
 {
-  "invert": {
-    "0": true,
-    "1": true,
-    "2": true,
-    "3": true
-  },
-  "pov_invert": false
+  "stick_invert": true,
+  "dpad_invert": false
 }

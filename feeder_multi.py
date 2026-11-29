@@ -34,13 +34,12 @@ MAX_PADS = 4
 
 TUNING = dict(
     deadzone=0.01,
-    gamma=0.35,
-    floor=0.12,           # minimum drive so a weak event is still felt
-    ceiling=1.0,
+    gamma = 0.35,         # smoother curve, subtle at low end
+    floor=0.12,           # minimum output 12% - just barely felt
+    ceiling = 1.0,
     big_scale=1.0,
     small_scale=1.0,
-    min_burst_ms=250,     # the value that was confirmed working in game
-    extra_ms=0,
+    min_burst_ms=250,     # motors need a moment to spin up
 )
 
 # This adapter reports the Sony order for the face buttons: 0 Triangle, 1 Circle, 2 Cross,
@@ -51,44 +50,12 @@ PAD_BUTTONS = {
 }
 PAD_TRIGGERS = {6: "l2", 7: "r2"}
 POV = {0: "dpad_up", 9000: "dpad_right", 18000: "dpad_down", 27000: "dpad_left"}
+STICK_INVERT = True
+DPAD_INVERT = False
+MERGE_PADS = False   # both physical pads drive the first virtual pad (single player)
+PRIMARY = [None]
 AXIS_CENTER = 32767
 AXIS_DEAD = 6000
-POV_INVERT = False   # swap D-pad up/down; some adapters report the hat vertically flipped
-
-# Per-pad axis polarity: DirectInput pads of the same model can disagree, and enumeration order is
-# not guaranteed, so the flag is kept per pad index and can be overridden in settings.json.
-INVERT = {0: True, 1: True, 2: True, 3: True}
-INVERT_GUID = {}     # {"<guid>": false} — polarity per physical pad, stable across re-plugs
-INVERT_PATH = {}     # {"<device path>": false} — the only reliable per-pad key on this driver
-
-
-def load_settings():
-    """Optional settings.json next to the scripts: {"invert": {"0": true, "1": false},
-    "min_burst_ms": 150, "extra_ms": 120}. Reloaded at runtime, so a change takes effect in the
-    running bridge without restarting it (a restart drops the virtual pad mid-game)."""
-    import json
-    for index in range(4):
-        INVERT[index] = True
-    INVERT_PATH.clear()
-    path = HERE / "settings.json"
-    if not path.exists():
-        return
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return
-    for key, value in (data.get("invert") or {}).items():
-        INVERT[int(key)] = bool(value)
-    for key, value in (data.get("invert_guid") or {}).items():
-        INVERT_GUID[str(key).lower()] = bool(value)
-    for key, value in (data.get("invert_path") or {}).items():
-        INVERT_PATH[str(key).lower()] = bool(value)
-    global POV_INVERT
-    POV_INVERT = bool(data.get("pov_invert", False))
-    if "min_burst_ms" in data:
-        TUNING["min_burst_ms"] = int(data["min_burst_ms"])
-    if "extra_ms" in data:
-        TUNING["extra_ms"] = int(data["extra_ms"])
 
 # Our own virtual pad shows up as a DirectInput device too ("Controller (XBOX 360 For Windows)").
 # Mirroring it back would create a loop, so it is never used as a source.
@@ -113,45 +80,43 @@ def shape(value_255, scale):
         return 0
     value = (value - TUNING["deadzone"]) / (1.0 - TUNING["deadzone"])
     value = value ** TUNING["gamma"]
-    # Lift the whole range: this pad's motors start to buzz only around half duty, so a weak
-    # in-game event still gets a clearly felt pulse instead of nothing.
+    # Smooth curve: floor at low end, full range at top
     value = TUNING["floor"] + (1.0 - TUNING["floor"]) * value
     value = min(value, TUNING["ceiling"]) * scale
     return int(round(value * 100))
 
 
 def list_devices():
-    """Ask ff_pad.exe which controllers exist; returns [(index, has_ff, name)] with duplicates
-    removed. This adapter family reports several identical entries for the same physical pad
-    (same GUID and same device path), and opening both just reads one pad twice."""
+    """Enumerate physical pads directly via DirectInput (no ff_pad.exe list needed)."""
     try:
-        out = subprocess.run([str(FF_PAD), "list"], capture_output=True, text=True,
-                             timeout=15, creationflags=0x08000000).stdout
-    except (OSError, subprocess.SubprocessError) as exc:
-        log(f"ff_pad list failed: {exc}")
+        devices = []
+        for idx in range(4):
+            try:
+                result = subprocess.run(
+                    [str(FF_PAD), str(idx)],
+                    capture_output=True, text=True, timeout=3,
+                    creationflags=0x08000000,
+                    stdin=subprocess.DEVNULL
+                )
+                out = result.stdout + result.stderr
+                if "ready ff" in out.lower() or "caps buttons" in out.lower():
+                    name = f"Twin USB Gamepad (index {idx})"
+                    devices.append((idx, True, name))
+            except (subprocess.TimeoutExpired, OSError, subprocess.SubprocessError):
+                pass
+        return devices
+    except Exception as exc:
+        log(f"list_devices failed: {exc}")
         return []
-    devices = []
-    for line in out.splitlines():
-        if not line.startswith("DEV "):
-            continue
-        fields = line.split("\t")
-        head = fields[0]
-        guid = fields[2].strip().lower() if len(fields) > 2 else ""
-        parts = head.split(None, 3)
-        if len(parts) < 4:
-            continue
-        devices.append((int(parts[1]), parts[2] == "ff", parts[3].strip(), guid))
-    return devices
 
 
 class PadChain:
     """One physical pad <-> one virtual pad, with rumble and input bridged both ways."""
 
-    def __init__(self, index, has_ff, name, guid=""):
+    def __init__(self, index, has_ff, name):
         self.index = index
         self.has_ff = has_ff
         self.name = name
-        self.guid_wanted = guid
         self.running = True
         self.dead = False
         self.large = 0
@@ -160,23 +125,17 @@ class PadChain:
         self._last_mask = None
         self._last_axes = None
 
-        target = f"guid:{guid}" if guid else str(index)
         self.proc = subprocess.Popen(
-            [str(FF_PAD), target],
+            [str(FF_PAD), str(index)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, bufsize=1, creationflags=0x08000000)
         hello = self.proc.stdout.readline().strip()
         log(f"pad {index} '{name}': {hello}")
-        self.guid = ""
-        for token in hello.split():
-            if token.startswith("guid="):
-                self.guid = token[5:].lower()
-        self.path = ""
-        if "path=" in hello:
-            self.path = hello.split("path=", 1)[1].strip().lower()
 
         self.vigem = ViGEm().connect()
         self.vpad = self.vigem.add_x360(self.on_rumble)
+        if PRIMARY[0] is None:
+            PRIMARY[0] = self
 
         threading.Thread(target=self.read_pad, daemon=True).start()
         threading.Thread(target=self.shaper, daemon=True).start()
@@ -215,10 +174,9 @@ class PadChain:
             now = time.monotonic()
             if self.large or self.small:
                 held = (self.small, self.large)
-                # Length carries the intensity now: a light hit is a short tap, a crash lasts longer.
-                strength = max(self.large, self.small) / 255.0
-                duration = TUNING["min_burst_ms"] + TUNING["extra_ms"] * strength
-                hold_until = now + duration / 1000.0
+                # Games often send 255 then 0 on the next frame; without a minimum burst the motor
+                # gets one invisible 20 ms tick.
+                hold_until = now + TUNING["min_burst_ms"] / 1000.0
             elif now > hold_until:
                 held = (0, 0)
             shaped = (shape(held[0], TUNING["small_scale"]), shape(held[1], TUNING["big_scale"]))
@@ -266,9 +224,6 @@ class PadChain:
             unknown = mask & ~known
             if unknown:
                 self.log(f"pad {self.index} unmapped buttons 0x{unknown:x}")
-        if pov != getattr(self, "_last_pov", None):
-            self._last_pov = pov
-            self.log(f"pad {self.index} pov={pov}")
         axes = (lx, ly, lz, lrx, lry, lrz)
         if self._last_axes is None or max(abs(a - b) for a, b in zip(axes, self._last_axes)) > 6000:
             self._last_axes = axes
@@ -285,10 +240,10 @@ class PadChain:
                 else:
                     report.bRightTrigger = 255
         if pov in POV:
-            name = POV[pov]
-            if POV_INVERT:
-                name = {"dpad_up": "dpad_down", "dpad_down": "dpad_up"}.get(name, name)
-            report.wButtons |= XUSB_BUTTONS[name]
+            dpad_name = POV[pov]
+            if DPAD_INVERT:
+                dpad_name = {"dpad_up": "dpad_down", "dpad_down": "dpad_up"}.get(dpad_name, dpad_name)
+            report.wButtons |= XUSB_BUTTONS[dpad_name]
 
         def axis(raw, invert=False):
             offset = raw - AXIS_CENTER
@@ -301,15 +256,15 @@ class PadChain:
             # so "up" would arrive at the game as the lowest value (down).
             return max(-32768, min(32767, value))
 
-        invert_y = INVERT_PATH.get(getattr(self, "path", ""),
-                                  INVERT_GUID.get(getattr(self, "guid", ""),
-                                                 INVERT.get(self.index, True)))
         report.sThumbLX = axis(lx)
-        report.sThumbLY = axis(ly, invert=invert_y)   # polarity differs per pad, see INVERT
+        report.sThumbLY = axis(ly, invert=STICK_INVERT)
         report.sThumbRX = axis(lz)
-        report.sThumbRY = axis(lrz, invert=invert_y)
+        report.sThumbRY = axis(lrz, invert=STICK_INVERT)
+        target_pad = PRIMARY[0].vpad if (MERGE_PADS and PRIMARY[0] is not None) else self.vpad
+        if MERGE_PADS and PRIMARY[0] is not None:
+            report = merged_report(self.index, report)
         try:
-            self.vpad.send_report(report)
+            target_pad.send_report(report)
         except Exception as exc:  # noqa: BLE001
             log(f"pad {self.index} mirror failed: {exc}")
             time.sleep(0.2)
@@ -331,8 +286,42 @@ class PadChain:
             self.proc.kill()
 
 
-def settings_watcher():
-    """Re-read settings.json when it changes, so toggles apply to the running bridge."""
+
+MERGE_LOCK = threading.Lock()
+MERGE_STATE = {}
+
+
+def merged_report(index, report):
+    """Combine the states of all pads: buttons are OR-ed, each axis takes the value that is
+    furthest from neutral. Without this the idle-but-noisy pad keeps overwriting the active one."""
+    with MERGE_LOCK:
+        MERGE_STATE[index] = report
+        out = XUSB_REPORT()
+        for state in MERGE_STATE.values():
+            out.wButtons |= state.wButtons
+            out.bLeftTrigger = max(out.bLeftTrigger, state.bLeftTrigger)
+            out.bRightTrigger = max(out.bRightTrigger, state.bRightTrigger)
+            if abs(state.sThumbLX) > abs(out.sThumbLX): out.sThumbLX = state.sThumbLX
+            if abs(state.sThumbLY) > abs(out.sThumbLY): out.sThumbLY = state.sThumbLY
+            if abs(state.sThumbRX) > abs(out.sThumbRX): out.sThumbRX = state.sThumbRX
+            if abs(state.sThumbRY) > abs(out.sThumbRY): out.sThumbRY = state.sThumbRY
+        return out
+
+
+
+def load_toggles():
+    """Read settings.json: {"stick_invert": bool, "dpad_invert": bool}. Applied live."""
+    import json
+    global STICK_INVERT, DPAD_INVERT
+    try:
+        data = json.loads((HERE / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    STICK_INVERT = bool(data.get("stick_invert", STICK_INVERT))
+    DPAD_INVERT = bool(data.get("dpad_invert", DPAD_INVERT))
+
+
+def toggle_watcher():
     stamp = None
     while True:
         try:
@@ -341,8 +330,8 @@ def settings_watcher():
             current = None
         if current and current != stamp:
             stamp = current
-            load_settings()
-            log(f"settings reloaded (Y invert = {INVERT.get(0, True)})")
+            load_toggles()
+            log(f"toggles reloaded: stick_invert={STICK_INVERT} dpad_invert={DPAD_INVERT}")
         time.sleep(2)
 
 
@@ -398,12 +387,12 @@ def main():
     parser.add_argument("--pads", type=int, default=MAX_PADS, help="how many physical pads to use")
     parser.add_argument("--only", type=int, default=None, help="use only this DirectInput index")
     args = parser.parse_args()
-    load_settings()
 
     chains = {}
     signature = None
     threading.Thread(target=command_watcher, args=(chains,), daemon=True).start()
-    threading.Thread(target=settings_watcher, daemon=True).start()
+    threading.Thread(target=toggle_watcher, daemon=True).start()
+    load_toggles()
     print("feeder running: watching for pads", flush=True)
 
     try:
@@ -416,7 +405,7 @@ def main():
                 time.sleep(3)
                 continue
 
-            devices = [(index, has_ff, name, guid) for index, has_ff, name, guid in list_devices()
+            devices = [(index, has_ff, name) for index, has_ff, name in list_devices()
                        if not any(bad in name.lower() for bad in VIRTUAL_NAMES)]
             if args.only is not None:
                 devices = [device for device in devices if device[0] == args.only]
@@ -427,16 +416,16 @@ def main():
                 for chain in chains.values():
                     chain.close()
                 chains.clear()
-                for index, has_ff, name, guid in devices:
+                for index, has_ff, name in devices:
                     try:
-                        chains[index] = PadChain(index, has_ff, name, guid)
+                        chains[index] = PadChain(index, has_ff, name)
                     except Exception as exc:  # noqa: BLE001
                         log(f"pad {index} failed: {exc}")
                 signature = current
                 CHAIN_REGISTRY[:] = list(chains.values())
                 if chains:
                     log("feeder ready: %d pad(s): %s" % (len(chains), ", ".join(
-                        f"{i}='{n}'{'/ff' if ff else ''}" for i, ff, n, _g in devices if i in chains)))
+                        f"{i}='{n}'{'/ff' if ff else ''}" for i, ff, n in devices if i in chains)))
                 else:
                     log("no physical pads found; waiting")
             time.sleep(3)
