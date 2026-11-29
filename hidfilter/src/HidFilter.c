@@ -5,7 +5,7 @@
  * so games enumerate only the virtual XInput pads.
  */
 
-#include <ntddk.h>
+#include <ntifs.h>   /* PsGetProcessImageFileName */
 #include <wdf.h>
 
 #define HIDFILTER_POOL_TAG 'dFHb'
