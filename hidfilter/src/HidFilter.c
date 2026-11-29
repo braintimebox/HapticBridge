@@ -1,21 +1,16 @@
 /*
- * HidFilter - upper filter driver for HID devices (WDF/KMDF)
+ * HidFilter - upper filter for HID gamepads (KMDF)
  *
- * Hides selected physical HID gamepads from every process except the bridge
- * (ff_pad.exe), so games see only the virtual XInput pads.
- *
- * Target device is matched by hardware ID prefix on prepare-hardware.
- * Build: MSBuild + WDK (see ../build.cmd), sign with test cert.
+ * Hides the physical pad from every process except the bridge (ff_pad.exe),
+ * so games enumerate only the virtual XInput pads.
  */
 
 #include <ntddk.h>
 #include <wdf.h>
-#include <hidport.h>
 
 #define HIDFILTER_POOL_TAG 'dFHb'
-
 #define TARGET_HWID_PREFIX L"HID\\VID_0810&PID_0001"
-#define ALLOWED_IMAGE_NAME  L"ff_pad.exe"
+#define ALLOWED_IMAGE      "ff_pad.exe"
 
 typedef struct _DEVICE_CONTEXT {
     BOOLEAN IsTarget;
@@ -23,75 +18,64 @@ typedef struct _DEVICE_CONTEXT {
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEVICE_CONTEXT, GetDeviceContext)
 
-DRIVER_INITIALIZE DriverEntry;
-EVT_WDF_DRIVER_DEVICE_ADD HidFilterEvtDeviceAdd;
-EVT_WDF_DEVICE_PREPARE_HARDWARE HidFilterEvtPrepareHardware;
-EVT_WDF_FILE_CREATE HidFilterEvtFileCreate;
-EVT_WDF_IO_QUEUE_IO_INTERNAL_DEVICE_CONTROL HidFilterEvtInternalIoctl;
+/* Explicit prototypes: no EVT_ macros, they differ between WDF versions. */
+NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit);
+NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, WDFCMRESLIST ResourcesTranslated);
+NTSTATUS EvtFileCreate(WDFDEVICE Device, WDFREQUEST Request, WDFFILEOBJECT FileObject);
+VOID     EvtInternalIoctl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutLen, size_t InLen, ULONG Ioctl);
 
-NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING RegistryPath)
+static NTSTATUS HidFilterQueryHardwareId(WDFDEVICE Device)
 {
-    WDF_DRIVER_CONFIG config;
-    WDF_DRIVER_CONFIG_INIT(&config, HidFilterEvtDeviceAdd);
-    return WdfDriverCreate(DriverObject, RegistryPath, WDF_NO_OBJECT_ATTRIBUTES, &config, WDF_NO_HANDLE);
-}
-
-static BOOLEAN HidFilterMatchHardwareId(_In_ WDFDEVICE Device)
-{
-    WDFMEMORY memory = NULL;
     NTSTATUS status;
+    WDFMEMORY memory = NULL;
     size_t length = 0;
-    PWCHAR buffer = NULL;
-    BOOLEAN matched = FALSE;
+    PWCHAR buffer;
+    PWCHAR entry;
+    PWCHAR end;
+    size_t prefixChars = wcslen(TARGET_HWID_PREFIX);
+    NTSTATUS result = STATUS_NOT_FOUND;
 
-    status = WdfDeviceAllocAndQueryProperty(Device, DevicePropertyHardwareID,
-                                            WDF_NO_OBJECT_ATTRIBUTES, &memory);
+    status = WdfDeviceAllocAndQueryProperty(Device,
+                                            DevicePropertyHardwareID,
+                                            NonPagedPoolNx,
+                                            WDF_NO_OBJECT_ATTRIBUTES,
+                                            &memory);
     if (!NT_SUCCESS(status)) {
-        return FALSE;
+        return status;
     }
 
     buffer = (PWCHAR)WdfMemoryGetBuffer(memory, &length);
     if (buffer != NULL && length >= sizeof(WCHAR)) {
-        /* multistring: check every entry */
-        for (PWCHAR entry = buffer; entry < buffer + (length / sizeof(WCHAR)) && *entry; ) {
-            size_t entryChars = wcslen(entry);
-            if (_wcsnicmp(entry, TARGET_HWID_PREFIX, wcslen(TARGET_HWID_PREFIX)) == 0) {
-                matched = TRUE;
+        end = buffer + (length / sizeof(WCHAR));
+        for (entry = buffer; entry < end && *entry != L'\0'; entry += wcslen(entry) + 1) {
+            if (_wcsnicmp(entry, TARGET_HWID_PREFIX, prefixChars) == 0) {
+                result = STATUS_SUCCESS;
                 break;
             }
-            entry += entryChars + 1;
         }
     }
 
     WdfObjectDelete(memory);
-    return matched;
+    return result;
 }
 
 static BOOLEAN HidFilterCallerAllowed(VOID)
 {
-    PUNICODE_STRING imageName = NULL;
-    BOOLEAN allowed = FALSE;
-    NTSTATUS status;
-
-    status = SeLocateProcessImageName(PsGetCurrentProcess(), &imageName);
-    if (NT_SUCCESS(status) && imageName != NULL && imageName->Buffer != NULL) {
-        UNICODE_STRING suffix;
-        RtlInitUnicodeString(&suffix, ALLOWED_IMAGE_NAME);
-        if (imageName->Length >= suffix.Length) {
-            UNICODE_STRING tail;
-            tail.Buffer = (PWCHAR)((PUCHAR)imageName->Buffer + imageName->Length - suffix.Length);
-            tail.Length = suffix.Length;
-            tail.MaximumLength = suffix.Length;
-            if (RtlEqualUnicodeString(&tail, &suffix, TRUE)) {
-                allowed = TRUE;
-            }
-        }
-        ExFreePool(imageName);
+    const char *image = PsGetProcessImageFileName(PsGetCurrentProcess());
+    if (image == NULL) {
+        return FALSE;
     }
-    return allowed;
+    return _stricmp(image, ALLOWED_IMAGE) == 0;
 }
 
-NTSTATUS HidFilterEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceInit)
+NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
+{
+    WDF_DRIVER_CONFIG config;
+    WDF_DRIVER_CONFIG_INIT(&config, EvtDeviceAdd);
+    return WdfDriverCreate(DriverObject, RegistryPath, WDF_NO_OBJECT_ATTRIBUTES, &config, WDF_NO_HANDLE);
+}
+
+NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
 {
     NTSTATUS status;
     WDF_OBJECT_ATTRIBUTES attributes;
@@ -104,9 +88,7 @@ NTSTATUS HidFilterEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT De
 
     WdfFdoInitSetFilter(DeviceInit);
 
-    /* access control hook must be set before device creation */
-    WDF_FILEOBJECT_CONFIG_INIT(&fileConfig, HidFilterEvtFileCreate, WDF_NO_EVENT_CALLBACK,
-                               WDF_NO_EVENT_CALLBACK);
+    WDF_FILEOBJECT_CONFIG_INIT(&fileConfig, EvtFileCreate, WDF_NO_EVENT_CALLBACK, WDF_NO_EVENT_CALLBACK);
     WdfDeviceInitSetFileObjectConfig(DeviceInit, &fileConfig, WDF_NO_OBJECT_ATTRIBUTES);
 
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, DEVICE_CONTEXT);
@@ -119,23 +101,24 @@ NTSTATUS HidFilterEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT De
     context->IsTarget = FALSE;
 
     WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchParallel);
-    queueConfig.EvtIoInternalDeviceControl = HidFilterEvtInternalIoctl;
+    queueConfig.EvtIoInternalDeviceControl = EvtInternalIoctl;
     return WdfIoQueueCreate(device, &queueConfig, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
 }
 
-NTSTATUS HidFilterEvtPrepareHardware(_In_ WDFDEVICE Device, _In_ WDFCMRESLIST Raw,
-                                     _In_ WDFCMRESLIST Translated)
+NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST ResourcesRaw, WDFCMRESLIST ResourcesTranslated)
 {
     PDEVICE_CONTEXT context = GetDeviceContext(Device);
-    UNREFERENCED_PARAMETER(Raw);
-    UNREFERENCED_PARAMETER(Translated);
+    UNREFERENCED_PARAMETER(ResourcesRaw);
+    UNREFERENCED_PARAMETER(ResourcesTranslated);
 
-    context->IsTarget = HidFilterMatchHardwareId(Device);
+    context->IsTarget = NT_SUCCESS(HidFilterQueryHardwareId(Device));
+    if (context->IsTarget) {
+        DbgPrint("HidFilter: hiding physical pad from non-bridge processes\n");
+    }
     return STATUS_SUCCESS;
 }
 
-NTSTATUS HidFilterEvtFileCreate(_In_ WDFDEVICE Device, _In_ WDFREQUEST Request,
-                                _In_ WDFFILEOBJECT FileObject)
+NTSTATUS EvtFileCreate(WDFDEVICE Device, WDFREQUEST Request, WDFFILEOBJECT FileObject)
 {
     PDEVICE_CONTEXT context = GetDeviceContext(Device);
     UNREFERENCED_PARAMETER(FileObject);
@@ -144,23 +127,18 @@ NTSTATUS HidFilterEvtFileCreate(_In_ WDFDEVICE Device, _In_ WDFREQUEST Request,
         WdfRequestComplete(Request, STATUS_ACCESS_DENIED);
         return STATUS_ACCESS_DENIED;
     }
-
-    /* not our device, or an allowed caller: let the stack handle the create */
-    WdfRequestComplete(Request, STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }
 
-VOID HidFilterEvtInternalIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request,
-                               _In_ size_t OutputBufferLength, _In_ size_t InputBufferLength,
-                               _In_ ULONG IoControlCode)
+VOID EvtInternalIoctl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutLen, size_t InLen, ULONG Ioctl)
 {
     WDFIOTARGET target = WdfDeviceGetIoTarget(WdfIoQueueGetDevice(Queue));
     WDF_REQUEST_SEND_OPTIONS options;
     NTSTATUS status;
 
-    UNREFERENCED_PARAMETER(OutputBufferLength);
-    UNREFERENCED_PARAMETER(InputBufferLength);
-    UNREFERENCED_PARAMETER(IoControlCode);
+    UNREFERENCED_PARAMETER(OutLen);
+    UNREFERENCED_PARAMETER(InLen);
+    UNREFERENCED_PARAMETER(Ioctl);
 
     WDF_REQUEST_SEND_OPTIONS_INIT(&options, WDF_REQUEST_SEND_OPTION_SEND_AND_FORGET);
     status = WdfRequestSend(Request, target, &options);
